@@ -50,6 +50,7 @@ function Sidebar({
         </p>
 
         <nav className="flex w-full flex-row items-center justify-around sm:flex-col sm:items-stretch sm:gap-2">
+
           {navigationItems.map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.name;
@@ -60,25 +61,54 @@ function Sidebar({
                 type="button"
                 onClick={() => onNavigate(item.name)}
                 title={item.name}
-                className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-medium transition sm:flex-row sm:justify-center sm:gap-0 sm:px-3 sm:py-3 sm:text-sm lg:justify-start lg:gap-3 ${
+                className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] font-medium transition sm:flex-row sm:justify-center sm:gap-0 sm:px-3 sm:py-3 sm:text-sm lg:justify-start lg:gap-3 ${
                   isActive
                     ? 'bg-indigo-50 text-indigo-600'
                     : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
                 }`}
               >
                 <Icon size={19} className="shrink-0" />
+
                 <span className="truncate sm:hidden lg:inline">
                   {item.name}
                 </span>
+
                 <span className="hidden sm:inline lg:hidden">
                   {item.name === 'Team Members' ? 'Team' : item.name}
                 </span>
               </button>
             );
           })}
+
+          {/* Mobile Settings */}
+          <button
+            type="button"
+            onClick={() => onNavigate('Settings')}
+            title="Settings"
+            className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] font-medium transition sm:hidden ${
+              isSettingsActive
+                ? 'bg-indigo-50 text-indigo-600'
+                : 'text-slate-500 hover:bg-slate-50'
+            }`}
+          >
+            <Settings size={19} />
+            Settings
+          </button>
+
+          {/* Mobile Logout */}
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Logout"
+            className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] font-medium text-red-500 transition hover:bg-red-50 sm:hidden"
+          >
+            <LogOut size={19} />
+            Logout
+          </button>
+
         </nav>
 
-        {/* General */}
+        {/* Desktop General */}
         <div className="hidden w-full sm:mt-auto sm:block lg:mt-10">
           <p className="mb-4 hidden px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 lg:block">
             General
@@ -100,7 +130,7 @@ function Sidebar({
         </div>
       </div>
 
-      {/* User Profile */}
+      {/* Desktop User Profile */}
       <div className="hidden shrink-0 border-t border-slate-100 p-4 sm:block">
         <div className="mb-4 flex items-center justify-center gap-3 px-2 lg:justify-start">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 font-semibold text-indigo-600">
