@@ -264,90 +264,140 @@ function Tasks({ user }) {
   }
 
   async function handleSubmit(event) {
-    event.preventDefault();
+  event.preventDefault();
 
-    if (!form.title.trim()) {
-      setError('Please enter a task title.');
-      return;
-    }
+  if (!form.title.trim()) {
+    setError('Please enter a task title.');
+    return;
+  }
 
-    if (!form.project_id) {
-      setError('Please select a project for this task.');
-      return;
-    }
+  if (!form.project_id) {
+    setError('Please select a project for this task.');
+    return;
+  }
 
-    setSaving(true);
-    setError('');
+  setSaving(true);
+  setError('');
 
-    const canAssign = canManageTasks(form.project_id);
-    const selectedAssignees = canAssign ? form.assignee_ids : [user.id];
+  const canAssign = canManageTasks(form.project_id);
+  const selectedAssignees = canAssign
+    ? [...new Set(form.assignee_ids)]
+    : [user.id];
 
-    const taskData = {
-      title: form.title.trim(),
-      description: form.description.trim(),
-      project_id: form.project_id,
-      status: canManageTasks(form.project_id) ? form.status : 'todo',
-      priority: form.priority,
-      due_date: form.due_date || null,
-      assigned_to: selectedAssignees[0] || null,
-    };
+  const taskData = {
+    title: form.title.trim(),
+    description: form.description.trim(),
+    project_id: form.project_id,
+    status: canManageTasks(form.project_id) ? form.status : 'todo',
+    priority: form.priority,
+    due_date: form.due_date || null,
+    assigned_to: selectedAssignees[0] || null,
+  };
 
-    try {
-      let taskId = editingTask?.id;
+  let notificationWarning = '';
 
-      if (editingTask) {
-        if (!isProjectCreator(editingTask.project_id)) {
-          throw new Error('Only the project creator can edit task details.');
-        }
+  try {
+    let taskId = editingTask?.id;
 
-        const { error: updateError } = await supabase
+    // Find previously assigned members before updating.
+    const previousAssignees = editingTask
+      ? getTaskAssigneeIds(editingTask.id, editingTask.assigned_to)
+      : [];
+
+    // Identify only newly assigned members.
+    const newAssigneeIds = selectedAssignees.filter(
+      (id) => !previousAssignees.includes(id)
+    );
+
+    if (editingTask) {
+      if (!isProjectCreator(editingTask.project_id)) {
+        throw new Error(
+          'Only the project creator can edit task details.'
+        );
+      }
+
+      const { error: updateError } = await supabase
+        .from('tasks')
+        .update(taskData)
+        .eq('id', editingTask.id);
+
+      if (updateError) throw updateError;
+    } else {
+      const { data: createdTask, error: insertError } =
+        await supabase
           .from('tasks')
-          .update(taskData)
-          .eq('id', editingTask.id);
-
-        if (updateError) throw updateError;
-      } else {
-        const { data: createdTask, error: insertError } = await supabase
-          .from('tasks')
-          .insert({ ...taskData, created_by: user.id })
+          .insert({
+            ...taskData,
+            created_by: user.id,
+          })
           .select('id')
           .single();
 
-        if (insertError) throw insertError;
-        taskId = createdTask.id;
-      }
+      if (insertError) throw insertError;
 
-      if (canAssign) {
-        const { error: deleteAssignmentsError } = await supabase
-          .from('task_assignees')
-          .delete()
-          .eq('task_id', taskId);
-
-        if (deleteAssignmentsError) throw deleteAssignmentsError;
-
-        if (selectedAssignees.length > 0) {
-          const rows = selectedAssignees.map((memberId) => ({
-            task_id: taskId,
-            user_id: memberId,
-          }));
-
-          const { error: assignmentInsertError } = await supabase
-            .from('task_assignees')
-            .insert(rows);
-
-          if (assignmentInsertError) throw assignmentInsertError;
-        }
-      }
-
-      closeForm();
-      await fetchData();
-    } catch (err) {
-      console.error('Task save error:', err);
-      setError(err.message || 'Unable to save task.');
-    } finally {
-      setSaving(false);
+      taskId = createdTask.id;
     }
+
+    // Update multiple task assignees.
+    if (canAssign) {
+      const { error: deleteError } = await supabase
+        .from('task_assignees')
+        .delete()
+        .eq('task_id', taskId);
+
+      if (deleteError) throw deleteError;
+
+      if (selectedAssignees.length > 0) {
+        const rows = selectedAssignees.map((memberId) => ({
+          task_id: taskId,
+          user_id: memberId,
+        }));
+
+        const { error: assignmentError } = await supabase
+          .from('task_assignees')
+          .insert(rows);
+
+        if (assignmentError) throw assignmentError;
+      }
+    }
+
+    // Send emails only to newly assigned members.
+    if (canAssign && newAssigneeIds.length > 0) {
+      const { data, error: emailError } =
+        await supabase.functions.invoke(
+          'send-task-assignment-email',
+          {
+            body: {
+              task_id: taskId,
+              new_assignee_ids: newAssigneeIds,
+            },
+          }
+        );
+
+      if (emailError) {
+        console.error('Email notification error:', emailError);
+        notificationWarning =
+          'Task saved, but notification emails could not be sent.';
+      } else if (!data?.success) {
+        console.error('Some notification emails failed:', data);
+        notificationWarning =
+          'Task saved, but some notification emails failed.';
+      }
+    }
+
+    closeForm();
+    await fetchData();
+
+    if (notificationWarning) {
+      setError(notificationWarning);
+    }
+  } catch (err) {
+    console.error('Task save error:', err);
+    setError(err.message || 'Unable to save task.');
+  } finally {
+    setSaving(false);
   }
+}
 
   async function handleStatusChange(taskId, newStatus) {
     const task = tasks.find((item) => item.id === taskId);
