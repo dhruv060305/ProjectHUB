@@ -19,7 +19,7 @@ const initialForm = {
   status: 'todo',
   priority: 'medium',
   due_date: '',
-  assigned_to: '',
+  assignee_ids: [],
 };
 
 const statusStyles = {
@@ -38,6 +38,7 @@ function Tasks({ user }) {
   const [tasks, setTasks] = useState([]);
   const [projects, setProjects] = useState([]);
   const [members, setMembers] = useState([]);
+  const [taskAssignees, setTaskAssignees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -109,9 +110,23 @@ function Tasks({ user }) {
         }));
       }
 
-      setTasks(tasksResult.data || []);
+      const loadedTasks = tasksResult.data || [];
+      let assignmentData = [];
+
+      if (loadedTasks.length > 0) {
+        const { data: assignments, error: assignmentError } = await supabase
+          .from('task_assignees')
+          .select('task_id, user_id')
+          .in('task_id', loadedTasks.map((task) => task.id));
+
+        if (assignmentError) throw assignmentError;
+        assignmentData = assignments || [];
+      }
+
+      setTasks(loadedTasks);
       setProjects(projectData);
       setMembers(memberData);
+      setTaskAssignees(assignmentData);
     } catch (err) {
       console.error('Tasks loading error:', err);
       setError(err.message || 'Unable to load tasks.');
@@ -147,7 +162,11 @@ function Tasks({ user }) {
   function canChangeStatus(task) {
     return (
       canManageTasks(task.project_id) ||
-      task.assigned_to === user.id
+      task.assigned_to === user.id ||
+      taskAssignees.some(
+        (assignment) =>
+          assignment.task_id === task.id && assignment.user_id === user.id
+      )
     );
   }
 
@@ -171,6 +190,30 @@ function Tasks({ user }) {
     );
   }
 
+  function getTaskAssigneeIds(taskId, fallbackUserId = null) {
+    const ids = taskAssignees
+      .filter((assignment) => assignment.task_id === taskId)
+      .map((assignment) => assignment.user_id);
+
+    if (ids.length === 0 && fallbackUserId) return [fallbackUserId];
+    return ids;
+  }
+
+  function getTaskAssigneeNames(task) {
+    const ids = getTaskAssigneeIds(task.id, task.assigned_to);
+    if (ids.length === 0) return 'Unassigned';
+    return ids.map(getMemberName).join(', ');
+  }
+
+  function toggleAssignee(userId) {
+    setForm((previous) => ({
+      ...previous,
+      assignee_ids: previous.assignee_ids.includes(userId)
+        ? previous.assignee_ids.filter((id) => id !== userId)
+        : [...previous.assignee_ids, userId],
+    }));
+  }
+
   function openCreateForm() {
     const projectId = projects[0]?.id || '';
     const canAssign = canManageTasks(projectId);
@@ -179,7 +222,7 @@ function Tasks({ user }) {
     setForm({
       ...initialForm,
       project_id: projectId,
-      assigned_to: canAssign ? '' : user.id,
+      assignee_ids: canAssign ? [] : [user.id],
     });
     setShowForm(true);
     setError('');
@@ -194,7 +237,7 @@ function Tasks({ user }) {
       status: task.status || 'todo',
       priority: task.priority || 'medium',
       due_date: task.due_date || '',
-      assigned_to: task.assigned_to || '',
+      assignee_ids: getTaskAssigneeIds(task.id, task.assigned_to),
     });
     setShowForm(true);
     setError('');
@@ -214,7 +257,7 @@ function Tasks({ user }) {
       [name]: value,
       ...(name === 'project_id'
         ? {
-            assigned_to: canManageTasks(value) ? '' : user.id,
+            assignee_ids: canManageTasks(value) ? [] : [user.id],
           }
         : {}),
     }));
@@ -237,18 +280,21 @@ function Tasks({ user }) {
     setError('');
 
     const canAssign = canManageTasks(form.project_id);
+    const selectedAssignees = canAssign ? form.assignee_ids : [user.id];
 
     const taskData = {
       title: form.title.trim(),
       description: form.description.trim(),
       project_id: form.project_id,
-      status: canAssign ? form.status : 'todo',
+      status: canManageTasks(form.project_id) ? form.status : 'todo',
       priority: form.priority,
       due_date: form.due_date || null,
-      assigned_to: canAssign ? (form.assigned_to || null) : user.id,
+      assigned_to: selectedAssignees[0] || null,
     };
 
     try {
+      let taskId = editingTask?.id;
+
       if (editingTask) {
         if (!isProjectCreator(editingTask.project_id)) {
           throw new Error('Only the project creator can edit task details.');
@@ -261,14 +307,36 @@ function Tasks({ user }) {
 
         if (updateError) throw updateError;
       } else {
-        const { error: insertError } = await supabase
+        const { data: createdTask, error: insertError } = await supabase
           .from('tasks')
-          .insert({
-            ...taskData,
-            created_by: user.id,
-          });
+          .insert({ ...taskData, created_by: user.id })
+          .select('id')
+          .single();
 
         if (insertError) throw insertError;
+        taskId = createdTask.id;
+      }
+
+      if (canAssign) {
+        const { error: deleteAssignmentsError } = await supabase
+          .from('task_assignees')
+          .delete()
+          .eq('task_id', taskId);
+
+        if (deleteAssignmentsError) throw deleteAssignmentsError;
+
+        if (selectedAssignees.length > 0) {
+          const rows = selectedAssignees.map((memberId) => ({
+            task_id: taskId,
+            user_id: memberId,
+          }));
+
+          const { error: assignmentInsertError } = await supabase
+            .from('task_assignees')
+            .insert(rows);
+
+          if (assignmentInsertError) throw assignmentInsertError;
+        }
       }
 
       closeForm();
@@ -309,39 +377,6 @@ function Tasks({ user }) {
       );
     } catch (err) {
       setError(err.message || 'Unable to update task status.');
-    } finally {
-      setUpdatingTaskId(null);
-    }
-  }
-
-  async function handleAssignTask(taskId, assignedTo) {
-    const task = tasks.find((item) => item.id === taskId);
-
-    if (!task || !canManageTasks(task.project_id)) {
-      setError('You do not have permission to assign this task.');
-      return;
-    }
-
-    setUpdatingTaskId(taskId);
-    setError('');
-
-    try {
-      const { error: updateError } = await supabase
-        .from('tasks')
-        .update({ assigned_to: assignedTo || null })
-        .eq('id', taskId);
-
-      if (updateError) throw updateError;
-
-      setTasks((previous) =>
-        previous.map((item) =>
-          item.id === taskId
-            ? { ...item, assigned_to: assignedTo || null }
-            : item
-        )
-      );
-    } catch (err) {
-      setError(err.message || 'Unable to assign task.');
     } finally {
       setUpdatingTaskId(null);
     }
@@ -557,27 +592,40 @@ function Tasks({ user }) {
 
               {canManageTasks(form.project_id) && (
                 <>
-                  <div className="min-w-0">
+                  <div className="min-w-0 sm:col-span-2">
                     <label className="mb-2 block text-sm font-medium text-slate-700">
-                      Assign To
+                      Assign To (select multiple members)
                     </label>
 
-                    <select
-                      name="assigned_to"
-                      value={form.assigned_to}
-                      onChange={handleChange}
-                      className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-indigo-500 sm:px-4"
-                    >
-                      <option value="">Unassigned</option>
-
-                      {getProjectMembers(form.project_id).map((member) => (
-                        <option key={member.user_id} value={member.user_id}>
-                          {member.profile?.full_name ||
-                            member.profile?.email ||
-                            'Project member'}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-3">
+                      {getProjectMembers(form.project_id).length === 0 ? (
+                        <p className="text-sm text-slate-400">
+                          No team members are available for this project.
+                        </p>
+                      ) : (
+                        getProjectMembers(form.project_id).map((member) => (
+                          <label
+                            key={member.user_id}
+                            className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={form.assignee_ids.includes(member.user_id)}
+                              onChange={() => toggleAssignee(member.user_id)}
+                              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <span>
+                              {member.profile?.full_name ||
+                                member.profile?.email ||
+                                'Project member'}
+                            </span>
+                          </label>
+                        ))
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      You can assign this task to one or more project members.
+                    </p>
                   </div>
 
                   <div className="min-w-0">
@@ -714,34 +762,10 @@ function Tasks({ user }) {
                     </td>
 
                     <td className="px-5 py-5">
-                      {canManageTasks(task.project_id) ? (
-                        <select
-                          value={task.assigned_to || ''}
-                          disabled={updatingTaskId === task.id}
-                          onChange={(event) =>
-                            handleAssignTask(task.id, event.target.value)
-                          }
-                          className="max-w-44 rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs outline-none focus:border-indigo-500 disabled:opacity-50"
-                        >
-                          <option value="">Unassigned</option>
-
-                          {getProjectMembers(task.project_id).map((member) => (
-                            <option
-                              key={member.user_id}
-                              value={member.user_id}
-                            >
-                              {member.profile?.full_name ||
-                                member.profile?.email ||
-                                'Project member'}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="flex items-center gap-2 text-sm text-slate-600">
-                          <UserRound size={15} />
-                          {getMemberName(task.assigned_to)}
-                        </span>
-                      )}
+                      <span className="flex max-w-56 items-start gap-2 text-sm text-slate-600">
+                        <UserRound size={15} className="mt-0.5 shrink-0" />
+                        <span className="break-words">{getTaskAssigneeNames(task)}</span>
+                      </span>
                     </td>
 
                     <td className="px-5 py-5">
@@ -866,44 +890,14 @@ function Tasks({ user }) {
 
                 <div className="mt-4 space-y-3">
 
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <ListTodo size={15} className="shrink-0" />
+                  <div className="flex items-start gap-2 text-xs text-slate-500">
+                    <UserRound size={15} className="mt-0.5 shrink-0" />
                     <span className="break-words">
-                      {getProjectName(task.project_id)}
+                      {getTaskAssigneeNames(task)}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <UserRound size={15} className="shrink-0" />
 
-                    {canManageTasks(task.project_id) ? (
-                      <select
-                        value={task.assigned_to || ''}
-                        disabled={updatingTaskId === task.id}
-                        onChange={(event) =>
-                          handleAssignTask(task.id, event.target.value)
-                        }
-                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs outline-none focus:border-indigo-500 disabled:opacity-50"
-                      >
-                        <option value="">Unassigned</option>
-
-                        {getProjectMembers(task.project_id).map((member) => (
-                          <option
-                            key={member.user_id}
-                            value={member.user_id}
-                          >
-                            {member.profile?.full_name ||
-                              member.profile?.email ||
-                              'Project member'}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="break-all">
-                        {getMemberName(task.assigned_to)}
-                      </span>
-                    )}
-                  </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span
